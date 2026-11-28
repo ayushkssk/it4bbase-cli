@@ -5,7 +5,7 @@ import os from 'node:os';
 import { execSync } from 'node:child_process';
 import readline from 'node:readline/promises';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const DEFAULT_ENDPOINT = 'https://base.it4b.in/v1';
 const CONFIG_DIR = path.join(os.homedir(), '.it4bbase');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
@@ -110,12 +110,14 @@ Usage:
   it4bbase <command> [options]
 
 Commands:
-  login       Sign in to your IT4BBase account
-  logout      Sign out and clear local session
-  whoami      Show currently signed-in account
-  init        Initialize it4bbase.json in the current project
-  deploy      Build and deploy the current site to IT4BBase
-  status      Check IT4BBase server health & version
+  login              Sign in to your IT4BBase account
+  logout             Sign out and clear local session
+  whoami             Show currently signed-in account
+  projects           List all projects in your IT4BBase account
+  sites [projectId]  List sites in a project
+  init [projectId]   Initialize it4bbase.json in the current project
+  deploy             Build and deploy the current site to IT4BBase
+  status             Check IT4BBase server health & version
 
 Options:
   -v, --version   Show CLI version
@@ -193,15 +195,66 @@ async function cmdLogout() {
   console.log('✓ Signed out from IT4BBase.');
 }
 
-async function cmdInit(flags) {
-  const projectId = flags.project || (await promptText('IT4BBase Project ID (e.g. jrcshreem-pvt-ltd): '));
+async function cmdProjects() {
+  const cfg = loadGlobalConfig();
+  if (!cfg.cookie) {
+    console.error('✗ Not signed in. Run: it4bbase login');
+    process.exit(1);
+  }
+  const res = await apiRequest(cfg.endpoint || DEFAULT_ENDPOINT, '/projects', {}, cfg.cookie);
+  if (!res.ok) {
+    console.error(`✗ Failed to list projects (${res.status}): ${res.data?.message || 'Server error'}`);
+    process.exit(1);
+  }
+  const list = res.data.projects || [];
+  if (list.length === 0) {
+    console.log('No projects found.');
+    return;
+  }
+  console.log(`Projects (${list.length}):`);
+  for (const p of list) {
+    console.log(`  • ${p.$id}  (${p.name || 'Unnamed'})`);
+  }
+}
+
+async function cmdSites(positional, flags) {
+  const cfg = loadGlobalConfig();
+  if (!cfg.cookie) {
+    console.error('✗ Not signed in. Run: it4bbase login');
+    process.exit(1);
+  }
+  let projectId = flags.project || positional[1];
+  if (!projectId && fs.existsSync(PROJECT_CONFIG)) {
+    projectId = JSON.parse(fs.readFileSync(PROJECT_CONFIG, 'utf8')).projectId;
+  }
+  if (!projectId) {
+    projectId = await promptText('IT4BBase Project ID: ');
+  }
+  const res = await apiRequest(cfg.endpoint || DEFAULT_ENDPOINT, '/sites', {}, cfg.cookie, projectId);
+  if (!res.ok) {
+    console.error(`✗ Failed to list sites (${res.status}): ${res.data?.message || 'Server error'}`);
+    process.exit(1);
+  }
+  const list = res.data.sites || [];
+  if (list.length === 0) {
+    console.log(`No sites found in project '${projectId}'.`);
+    return;
+  }
+  console.log(`Sites in ${projectId} (${list.length}):`);
+  for (const s of list) {
+    console.log(`  • ${s.$id}  (${s.name || 'Unnamed'} — ${s.framework || 'static'})`);
+  }
+}
+
+async function cmdInit(positional, flags) {
+  const projectId = flags.project || positional[1] || (await promptText('IT4BBase Project ID (e.g. jrcshreem-pvt-ltd): '));
   const siteId = flags.site || (await promptText('IT4BBase Site ID (from Console -> Sites): '));
   const buildCommand = flags.build || (await promptText('Build command [npm run build]: ')) || 'npm run build';
   const outputDir = flags.output || (await promptText('Output directory [dist]: ')) || 'dist';
 
   const doc = { projectId, siteId, buildCommand, outputDir };
   fs.writeFileSync(PROJECT_CONFIG, JSON.stringify(doc, null, 2) + '\n');
-  console.log(`✓ Created ${path.basename(PROJECT_CONFIG)}. Run 'it4bbase deploy' to deploy.`);
+  console.log(`✓ Created ${path.basename(PROJECT_CONFIG)} for ${projectId}. Run 'it4bbase deploy' to deploy.`);
 }
 
 async function cmdDeploy(flags) {
@@ -281,8 +334,14 @@ switch (cmd) {
   case 'logout':
     await cmdLogout();
     break;
+  case 'projects':
+    await cmdProjects();
+    break;
+  case 'sites':
+    await cmdSites(positional, flags);
+    break;
   case 'init':
-    await cmdInit(flags);
+    await cmdInit(positional, flags);
     break;
   case 'deploy':
     await cmdDeploy(flags);
