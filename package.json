@@ -1,0 +1,13 @@
+{
+  "name": "it4bbase-cli",
+  "version": "1.0.0",
+  "description": "Standalone CLI for IT4BBase (Self-hosted BaaS & Sites)",
+  "type": "module",
+  "bin": {
+    "it4bbase": "./bin/it4bbase.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "MIT"
+}

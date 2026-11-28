@@ -1,0 +1,294 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { execSync } from 'node:child_process';
+import readline from 'node:readline/promises';
+
+const VERSION = '1.0.0';
+const DEFAULT_ENDPOINT = 'https://base.it4b.in/v1';
+const CONFIG_DIR = path.join(os.homedir(), '.it4bbase');
+const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
+const PROJECT_CONFIG = path.join(process.cwd(), 'it4bbase.json');
+
+function loadGlobalConfig() {
+  try {
+    return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+  } catch {
+    return { endpoint: DEFAULT_ENDPOINT };
+  }
+}
+
+function saveGlobalConfig(cfg) {
+  fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+}
+
+function parseFlags(args) {
+  const flags = {};
+  const positional = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg.startsWith('--')) {
+      const key = arg.slice(2);
+      const next = args[i + 1];
+      if (next && !next.startsWith('-')) {
+        flags[key] = next;
+        i++;
+      } else {
+        flags[key] = true;
+      }
+    } else if (arg === '-v') {
+      flags.version = true;
+    } else if (arg === '-h') {
+      flags.help = true;
+    } else {
+      positional.push(arg);
+    }
+  }
+  return { flags, positional };
+}
+
+async function promptText(question, hidden = false) {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  if (!hidden) {
+    const ans = await rl.question(question);
+    rl.close();
+    return ans.trim();
+  }
+  // Minimal masked input for password
+  process.stdout.write(question);
+  return await new Promise((resolve) => {
+    const stdin = process.stdin;
+    const wasRaw = stdin.isRaw;
+    if (stdin.isTTY) stdin.setRawMode(true);
+    let input = '';
+    const onData = (ch) => {
+      const s = ch.toString('utf8');
+      if (s === '\r' || s === '\n' || s === '\u0004') {
+        if (stdin.isTTY) stdin.setRawMode(wasRaw);
+        stdin.removeListener('data', onData);
+        rl.close();
+        process.stdout.write('\n');
+        resolve(input);
+      } else if (s === '\u0003') {
+        process.exit(130);
+      } else if (s === '\u007f' || s === '\b') {
+        input = input.slice(0, -1);
+      } else {
+        input += s;
+      }
+    };
+    stdin.on('data', onData);
+  });
+}
+
+async function apiRequest(endpoint, apiPath, options = {}, sessionCookie = null, projectId = 'console') {
+  const url = `${endpoint.replace(/\/$/, '')}${apiPath}`;
+  const headers = {
+    'X-Appwrite-Project': projectId,
+    ...(options.headers || {}),
+  };
+  if (sessionCookie) {
+    headers['Cookie'] = sessionCookie;
+  }
+  const res = await fetch(url, { ...options, headers });
+  const text = await res.text();
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    data = { message: text };
+  }
+  return { ok: res.ok, status: res.status, headers: res.headers, data };
+}
+
+function printHelp() {
+  console.log(`IT4BBase CLI v${VERSION} — Self-hosted BaaS & Sites CLI (${DEFAULT_ENDPOINT})
+
+Usage:
+  it4bbase <command> [options]
+
+Commands:
+  login       Sign in to your IT4BBase account
+  logout      Sign out and clear local session
+  whoami      Show currently signed-in account
+  init        Initialize it4bbase.json in the current project
+  deploy      Build and deploy the current site to IT4BBase
+  status      Check IT4BBase server health & version
+
+Options:
+  -v, --version   Show CLI version
+  -h, --help      Show help
+`);
+}
+
+async function cmdStatus(endpoint) {
+  const res = await apiRequest(endpoint, '/health/version');
+  if (!res.ok) {
+    console.error(`✗ Error (${res.status}): ${res.data?.message || 'Unable to reach server'}`);
+    process.exit(1);
+  }
+  console.log(`✓ IT4BBase Online (${endpoint}) — Engine v${res.data.version}`);
+}
+
+async function cmdLogin(flags) {
+  const cfg = loadGlobalConfig();
+  const endpoint = flags.endpoint || cfg.endpoint || DEFAULT_ENDPOINT;
+  const email = flags.email || (await promptText('Email: '));
+  const password = flags.password || (await promptText('Password: ', true));
+
+  const res = await apiRequest(endpoint, '/account/sessions/email', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+
+  if (!res.ok) {
+    console.error(`✗ Login failed (${res.status}): ${res.data?.message || 'Server error'}`);
+    process.exit(1);
+  }
+
+  const setCookie = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+  let cookieHeader = setCookie.map((c) => c.split(';')[0]).join('; ');
+  if (!cookieHeader && res.headers.get('set-cookie')) {
+    cookieHeader = res.headers.get('set-cookie').split(',')[0].split(';')[0];
+  }
+  if (!cookieHeader && res.headers.get('x-fallback-cookies')) {
+    const parsed = JSON.parse(res.headers.get('x-fallback-cookies'));
+    cookieHeader = Object.entries(parsed).map(([k, v]) => `${k}=${v}`).join('; ');
+  }
+
+  saveGlobalConfig({
+    endpoint,
+    email,
+    userId: res.data.userId,
+    sessionId: res.data.$id,
+    cookie: cookieHeader,
+    updatedAt: new Date().toISOString(),
+  });
+  console.log(`✓ Signed in as ${email} on ${endpoint}`);
+}
+
+async function cmdWhoami() {
+  const cfg = loadGlobalConfig();
+  if (!cfg.cookie) {
+    console.error('✗ Not signed in. Run: it4bbase login');
+    process.exit(1);
+  }
+  const res = await apiRequest(cfg.endpoint || DEFAULT_ENDPOINT, '/account', {}, cfg.cookie);
+  if (!res.ok) {
+    console.error(`✗ Session invalid (${res.status}). Run: it4bbase login`);
+    process.exit(1);
+  }
+  console.log(`✓ ${res.data.name || res.data.email} (${res.data.email}) — ${cfg.endpoint}`);
+}
+
+async function cmdLogout() {
+  const cfg = loadGlobalConfig();
+  if (cfg.cookie) {
+    await apiRequest(cfg.endpoint || DEFAULT_ENDPOINT, '/account/sessions/current', { method: 'DELETE' }, cfg.cookie).catch(() => {});
+  }
+  saveGlobalConfig({ endpoint: cfg.endpoint || DEFAULT_ENDPOINT });
+  console.log('✓ Signed out from IT4BBase.');
+}
+
+async function cmdInit(flags) {
+  const projectId = flags.project || (await promptText('IT4BBase Project ID (e.g. jrcshreem-pvt-ltd): '));
+  const siteId = flags.site || (await promptText('IT4BBase Site ID (from Console -> Sites): '));
+  const buildCommand = flags.build || (await promptText('Build command [npm run build]: ')) || 'npm run build';
+  const outputDir = flags.output || (await promptText('Output directory [dist]: ')) || 'dist';
+
+  const doc = { projectId, siteId, buildCommand, outputDir };
+  fs.writeFileSync(PROJECT_CONFIG, JSON.stringify(doc, null, 2) + '\n');
+  console.log(`✓ Created ${path.basename(PROJECT_CONFIG)}. Run 'it4bbase deploy' to deploy.`);
+}
+
+async function cmdDeploy(flags) {
+  const cfg = loadGlobalConfig();
+  if (!cfg.cookie) {
+    console.error('✗ Not signed in. Run: it4bbase login');
+    process.exit(1);
+  }
+  if (!fs.existsSync(PROJECT_CONFIG)) {
+    console.error('✗ Missing it4bbase.json. Run: it4bbase init');
+    process.exit(1);
+  }
+  const proj = JSON.parse(fs.readFileSync(PROJECT_CONFIG, 'utf8'));
+  const endpoint = cfg.endpoint || DEFAULT_ENDPOINT;
+
+  if (!flags['skip-build'] && proj.buildCommand) {
+    console.log(`▸ Building: ${proj.buildCommand}`);
+    execSync(proj.buildCommand, { stdio: 'inherit' });
+  }
+
+  const outPath = path.resolve(process.cwd(), proj.outputDir || 'dist');
+  if (!fs.existsSync(outPath)) {
+    console.error(`✗ Output directory not found: ${outPath}`);
+    process.exit(1);
+  }
+
+  const tmpTar = path.join(os.tmpdir(), `it4bbase-${Date.now()}.tar.gz`);
+  try {
+    console.log(`▸ Packaging ${proj.outputDir || 'dist'}...`);
+    execSync(`tar -czf "${tmpTar}" -C "${outPath}" .`, { stdio: 'inherit' });
+
+    const form = new FormData();
+    const buf = fs.readFileSync(tmpTar);
+    form.append('code', new Blob([buf], { type: 'application/gzip' }), 'code.tar.gz');
+    form.append('activate', 'true');
+
+    console.log(`▸ Uploading deployment to ${endpoint} (site: ${proj.siteId})...`);
+    const res = await apiRequest(
+      endpoint,
+      `/sites/${encodeURIComponent(proj.siteId)}/deployments`,
+      { method: 'POST', body: form },
+      cfg.cookie,
+      proj.projectId
+    );
+    if (!res.ok) {
+      console.error(`✗ Deploy failed (${res.status}): ${res.data?.message || 'Server error'}`);
+      process.exit(1);
+    }
+    console.log(`✓ Deployment created! ID: ${res.data.$id} (Status: ${res.data.status})`);
+  } finally {
+    fs.rmSync(tmpTar, { force: true });
+  }
+}
+
+const { flags, positional } = parseFlags(process.argv.slice(2));
+const cmd = positional[0];
+
+if (flags.version) {
+  console.log(`it4bbase version ${VERSION}`);
+  process.exit(0);
+}
+if (flags.help || !cmd) {
+  printHelp();
+  process.exit(0);
+}
+
+switch (cmd) {
+  case 'status':
+    await cmdStatus(flags.endpoint || loadGlobalConfig().endpoint || DEFAULT_ENDPOINT);
+    break;
+  case 'login':
+    await cmdLogin(flags);
+    break;
+  case 'whoami':
+    await cmdWhoami();
+    break;
+  case 'logout':
+    await cmdLogout();
+    break;
+  case 'init':
+    await cmdInit(flags);
+    break;
+  case 'deploy':
+    await cmdDeploy(flags);
+    break;
+  default:
+    console.error(`✗ Unknown command: ${cmd}`);
+    printHelp();
+    process.exit(1);
+}
