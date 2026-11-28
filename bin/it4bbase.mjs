@@ -5,7 +5,7 @@ import os from 'node:os';
 import { execSync } from 'node:child_process';
 import readline from 'node:readline/promises';
 
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const DEFAULT_ENDPOINT = 'https://base.it4b.in/v1';
 const CONFIG_DIR = path.join(os.homedir(), '.it4bbase');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
@@ -87,6 +87,7 @@ async function apiRequest(endpoint, apiPath, options = {}, sessionCookie = null,
   const url = `${endpoint.replace(/\/$/, '')}${apiPath}`;
   const headers = {
     'X-Appwrite-Project': projectId,
+    ...(projectId !== 'console' ? { 'X-Appwrite-Mode': 'admin' } : {}),
     ...(options.headers || {}),
   };
   if (sessionCookie) {
@@ -329,24 +330,50 @@ async function cmdDeploy(flags) {
     console.log(`▸ Packaging ${proj.outputDir || 'dist'}...`);
     execSync(`tar -czf "${tmpTar}" -C "${outPath}" .`, { stdio: 'inherit' });
 
-    const form = new FormData();
     const buf = fs.readFileSync(tmpTar);
-    form.append('code', new Blob([buf], { type: 'application/gzip' }), 'code.tar.gz');
-    form.append('activate', 'true');
+    const CHUNK_SIZE = 5 * 1024 * 1024; // 5MB Appwrite chunk size
+    const totalSize = buf.length;
+    const totalChunks = Math.ceil(totalSize / CHUNK_SIZE);
+    let deploymentId = '';
+    let lastRes = null;
 
-    console.log(`▸ Uploading deployment to ${endpoint} (site: ${proj.siteId})...`);
-    const res = await apiRequest(
-      endpoint,
-      `/sites/${encodeURIComponent(proj.siteId)}/deployments`,
-      { method: 'POST', body: form },
-      cfg.cookie,
-      proj.projectId
-    );
-    if (!res.ok) {
-      console.error(`✗ Deploy failed (${res.status}): ${res.data?.message || 'Server error'}`);
-      process.exit(1);
+    console.log(`▸ Uploading deployment to ${endpoint} (site: ${proj.siteId}, ${(totalSize / 1024 / 1024).toFixed(1)} MB)...`);
+    for (let i = 0; i < totalChunks; i++) {
+      const start = i * CHUNK_SIZE;
+      const end = Math.min(start + CHUNK_SIZE, totalSize);
+      const chunk = buf.subarray(start, end);
+
+      const form = new FormData();
+      form.append('code', new Blob([chunk], { type: 'application/gzip' }), 'code.tar.gz');
+      form.append('activate', 'true');
+
+      const headers = {};
+      if (totalChunks > 1) {
+        headers['Content-Range'] = `bytes ${start}-${end - 1}/${totalSize}`;
+        if (deploymentId) headers['X-Appwrite-ID'] = deploymentId;
+      }
+
+      lastRes = await apiRequest(
+        endpoint,
+        `/sites/${encodeURIComponent(proj.siteId)}/deployments`,
+        { method: 'POST', body: form, headers },
+        cfg.cookie,
+        proj.projectId
+      );
+
+      if (!lastRes.ok) {
+        console.error(`✗ Deploy failed (${lastRes.status}): ${lastRes.data?.message || 'Server error'}`);
+        process.exit(1);
+      }
+      if (!deploymentId && lastRes.data?.$id) {
+        deploymentId = lastRes.data.$id;
+      }
+      if (totalChunks > 1) {
+        process.stdout.write(`  Uploaded chunk ${i + 1}/${totalChunks}\r`);
+      }
     }
-    console.log(`✓ Deployment created! ID: ${res.data.$id} (Status: ${res.data.status})`);
+    if (totalChunks > 1) process.stdout.write('\n');
+    console.log(`✓ Deployment created! ID: ${lastRes.data.$id} (Status: ${lastRes.data.status})`);
   } finally {
     fs.rmSync(tmpTar, { force: true });
   }
