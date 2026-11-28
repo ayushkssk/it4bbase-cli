@@ -5,7 +5,7 @@ import os from 'node:os';
 import { execSync } from 'node:child_process';
 import readline from 'node:readline/promises';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const DEFAULT_ENDPOINT = 'https://base.it4b.in/v1';
 const CONFIG_DIR = path.join(os.homedir(), '.it4bbase');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
@@ -110,14 +110,15 @@ Usage:
   it4bbase <command> [options]
 
 Commands:
-  login              Sign in to your IT4BBase account
-  logout             Sign out and clear local session
-  whoami             Show currently signed-in account
-  projects           List all projects in your IT4BBase account
-  sites [projectId]  List sites in a project
-  init [projectId]   Initialize it4bbase.json in the current project
-  deploy             Build and deploy the current site to IT4BBase
-  status             Check IT4BBase server health & version
+  login                    Sign in to your IT4BBase account
+  logout                   Sign out and clear local session
+  whoami                   Show currently signed-in account
+  projects                 List all projects in your IT4BBase account
+  sites [projectId]        List sites in a project
+  create-site [projectId]  Create a new site in an IT4BBase project
+  init [projectId]         Initialize it4bbase.json in the current project
+  deploy                   Build and deploy the current site to IT4BBase
+  status                   Check IT4BBase server health & version
 
 Options:
   -v, --version   Show CLI version
@@ -246,6 +247,48 @@ async function cmdSites(positional, flags) {
   }
 }
 
+async function cmdCreateSite(positional, flags) {
+  const cfg = loadGlobalConfig();
+  if (!cfg.cookie) {
+    console.error('✗ Not signed in. Run: it4bbase login');
+    process.exit(1);
+  }
+  const projectId = flags.project || positional[1] || (await promptText('IT4BBase Project ID: '));
+  const siteId = flags.site || flags.id || (await promptText('New Site ID (e.g. my-web-app): '));
+  const name = flags.name || (await promptText(`Site Name [${siteId}]: `)) || siteId;
+  const framework = flags.framework || 'other';
+  const buildRuntime = flags.runtime || 'node-22';
+  const adapter = flags.adapter || 'static';
+  const fallbackFile = flags.fallback !== undefined ? flags.fallback : 'index.html';
+  const outputDirectory = flags['output-dir'] || '.';
+
+  const res = await apiRequest(
+    cfg.endpoint || DEFAULT_ENDPOINT,
+    '/sites',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        siteId,
+        name,
+        framework,
+        buildRuntime,
+        adapter,
+        fallbackFile,
+        outputDirectory,
+      }),
+    },
+    cfg.cookie,
+    projectId
+  );
+
+  if (!res.ok) {
+    console.error(`✗ Failed to create site (${res.status}): ${res.data?.message || 'Server error'}`);
+    process.exit(1);
+  }
+  console.log(`✓ Created site '${res.data.$id}' (${res.data.name}) in project '${projectId}'`);
+}
+
 async function cmdInit(positional, flags) {
   const projectId = flags.project || positional[1] || (await promptText('IT4BBase Project ID (e.g. jrcshreem-pvt-ltd): '));
   const siteId = flags.site || (await promptText('IT4BBase Site ID (from Console -> Sites): '));
@@ -339,6 +382,9 @@ switch (cmd) {
     break;
   case 'sites':
     await cmdSites(positional, flags);
+    break;
+  case 'create-site':
+    await cmdCreateSite(positional, flags);
     break;
   case 'init':
     await cmdInit(positional, flags);
