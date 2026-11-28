@@ -5,7 +5,7 @@ import os from 'node:os';
 import { execSync } from 'node:child_process';
 import readline from 'node:readline/promises';
 
-const VERSION = '1.2.3';
+const VERSION = '1.2.4';
 const DEFAULT_ENDPOINT = 'https://base.it4b.in/v1';
 const CONFIG_DIR = path.join(os.homedir(), '.it4bbase');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
@@ -191,7 +191,7 @@ async function cmdWhoami() {
 async function cmdLogout() {
   const cfg = loadGlobalConfig();
   if (cfg.cookie) {
-    await apiRequest(cfg.endpoint || DEFAULT_ENDPOINT, '/account/sessions/current', { method: 'DELETE' }, cfg.cookie).catch(() => {});
+    await apiRequest(cfg.endpoint || DEFAULT_ENDPOINT, '/account/sessions/current', { method: 'DELETE' }, cfg.cookie).catch(() => { });
   }
   saveGlobalConfig({ endpoint: cfg.endpoint || DEFAULT_ENDPOINT });
   console.log('✓ Signed out from IT4BBase.');
@@ -397,6 +397,8 @@ async function cmdDeploy(flags) {
     }
 
     console.log(`\n✔ Deploy complete! (${depId} — ${depStatus})\n`);
+    const consoleBase = endpoint.replace(/\/v1\/?$/, '');
+    console.log(`Project Console: ${consoleBase}/projects/${encodeURIComponent(proj.projectId)}/overview`);
     const rulesRes = await apiRequest(
       endpoint,
       `/proxy/rules?queries[]=${encodeURIComponent(JSON.stringify({ method: 'equal', attribute: 'deploymentResourceId', values: [proj.siteId] }))}`,
@@ -405,63 +407,63 @@ async function cmdDeploy(flags) {
       proj.projectId
     ).catch(() => null);
     const rules = rulesRes?.ok ? rulesRes.data?.rules || [] : [];
-    const previewRule = rules.find((r) => r.deploymentId === depId && r.trigger === 'deployment')
-      || rules.find((r) => r.deploymentId === depId)
-      || rules[0];
-    if (previewRule?.domain) {
-      console.log(`Hosting URL: https://${previewRule.domain}`);
+      const previewRule = rules.find((r) => r.deploymentId === depId && r.trigger === 'deployment')
+        || rules.find((r) => r.deploymentId === depId)
+        || rules[0];
+      if (previewRule?.domain) {
+        console.log(`Hosting URL: https://${previewRule.domain}`);
+      }
+        const customDomains = rules.filter((r) => r.domain && r.domain !== previewRule?.domain && r.trigger === 'manual');
+        for (const d of customDomains) {
+          console.log(`Domain URL:  https://${d.domain}`);
+        }
+      } finally {
+        fs.rmSync(tmpTar, { force: true });
+      }
     }
-    const customDomains = rules.filter((r) => r.domain && r.domain !== previewRule?.domain && r.trigger === 'manual');
-    for (const d of customDomains) {
-      console.log(`Domain URL:  https://${d.domain}`);
+
+    const { flags, positional } = parseFlags(process.argv.slice(2));
+    const cmd = positional[0];
+
+    if (flags.version) {
+      console.log(`it4bbase version ${VERSION}`);
+      process.exit(0);
     }
-  } finally {
-    fs.rmSync(tmpTar, { force: true });
-  }
-}
+    if (flags.help || !cmd) {
+      printHelp();
+      process.exit(0);
+    }
 
-const { flags, positional } = parseFlags(process.argv.slice(2));
-const cmd = positional[0];
-
-if (flags.version) {
-  console.log(`it4bbase version ${VERSION}`);
-  process.exit(0);
-}
-if (flags.help || !cmd) {
-  printHelp();
-  process.exit(0);
-}
-
-switch (cmd) {
-  case 'status':
-    await cmdStatus(flags.endpoint || loadGlobalConfig().endpoint || DEFAULT_ENDPOINT);
-    break;
-  case 'login':
-    await cmdLogin(flags);
-    break;
-  case 'whoami':
-    await cmdWhoami();
-    break;
-  case 'logout':
-    await cmdLogout();
-    break;
-  case 'projects':
-    await cmdProjects();
-    break;
-  case 'sites':
-    await cmdSites(positional, flags);
-    break;
-  case 'create-site':
-    await cmdCreateSite(positional, flags);
-    break;
-  case 'init':
-    await cmdInit(positional, flags);
-    break;
-  case 'deploy':
-    await cmdDeploy(flags);
-    break;
-  default:
-    console.error(`✗ Unknown command: ${cmd}`);
-    printHelp();
-    process.exit(1);
-}
+    switch (cmd) {
+      case 'status':
+        await cmdStatus(flags.endpoint || loadGlobalConfig().endpoint || DEFAULT_ENDPOINT);
+        break;
+      case 'login':
+        await cmdLogin(flags);
+        break;
+      case 'whoami':
+        await cmdWhoami();
+        break;
+      case 'logout':
+        await cmdLogout();
+        break;
+      case 'projects':
+        await cmdProjects();
+        break;
+      case 'sites':
+        await cmdSites(positional, flags);
+        break;
+      case 'create-site':
+        await cmdCreateSite(positional, flags);
+        break;
+      case 'init':
+        await cmdInit(positional, flags);
+        break;
+      case 'deploy':
+        await cmdDeploy(flags);
+        break;
+      default:
+        console.error(`✗ Unknown command: ${cmd}`);
+        printHelp();
+        process.exit(1);
+    }
