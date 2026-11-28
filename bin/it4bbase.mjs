@@ -5,7 +5,7 @@ import os from 'node:os';
 import { execSync } from 'node:child_process';
 import readline from 'node:readline/promises';
 
-const VERSION = '1.2.2';
+const VERSION = '1.2.3';
 const DEFAULT_ENDPOINT = 'https://base.it4b.in/v1';
 const CONFIG_DIR = path.join(os.homedir(), '.it4bbase');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
@@ -373,7 +373,30 @@ async function cmdDeploy(flags) {
       }
     }
     if (totalChunks > 1) process.stdout.write('\n');
-    console.log(`✓ Deployment created! ID: ${lastRes.data.$id} (Status: ${lastRes.data.status})`);
+    const depId = lastRes.data.$id;
+    let depStatus = lastRes.data.status;
+    process.stdout.write(`▸ Waiting for deployment ${depId} to go live...`);
+    for (let attempt = 0; attempt < 40 && depStatus !== 'ready' && depStatus !== 'failed'; attempt++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const checkRes = await apiRequest(
+        endpoint,
+        `/sites/${encodeURIComponent(proj.siteId)}/deployments/${encodeURIComponent(depId)}`,
+        {},
+        cfg.cookie,
+        proj.projectId
+      ).catch(() => null);
+      if (checkRes?.ok && checkRes.data?.status) {
+        depStatus = checkRes.data.status;
+      }
+    }
+    process.stdout.write('\n');
+
+    if (depStatus === 'failed') {
+      console.error(`✗ Deployment ${depId} failed on server.`);
+      process.exit(1);
+    }
+
+    console.log(`\n✔ Deploy complete! (${depId} — ${depStatus})\n`);
     const rulesRes = await apiRequest(
       endpoint,
       `/proxy/rules?queries[]=${encodeURIComponent(JSON.stringify({ method: 'equal', attribute: 'deploymentResourceId', values: [proj.siteId] }))}`,
@@ -382,13 +405,15 @@ async function cmdDeploy(flags) {
       proj.projectId
     ).catch(() => null);
     const rules = rulesRes?.ok ? rulesRes.data?.rules || [] : [];
-    const depRule = rules.find((r) => r.deploymentId === lastRes.data.$id) || rules[0];
-    if (depRule?.domain) {
-      console.log(`▸ Live URL: https://${depRule.domain}`);
+    const previewRule = rules.find((r) => r.deploymentId === depId && r.trigger === 'deployment')
+      || rules.find((r) => r.deploymentId === depId)
+      || rules[0];
+    if (previewRule?.domain) {
+      console.log(`Hosting URL: https://${previewRule.domain}`);
     }
-    const extraDomains = rules.filter((r) => r.domain && r.domain !== depRule?.domain && !r.domain.endsWith('.base.it4b.in'));
-    for (const d of extraDomains) {
-      console.log(`▸ Domain:   https://${d.domain}`);
+    const customDomains = rules.filter((r) => r.domain && r.domain !== previewRule?.domain && r.trigger === 'manual');
+    for (const d of customDomains) {
+      console.log(`Domain URL:  https://${d.domain}`);
     }
   } finally {
     fs.rmSync(tmpTar, { force: true });
