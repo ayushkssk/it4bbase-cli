@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/opt/homebrew/opt/node/bin/node
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -373,6 +373,24 @@ async function cmdCreateSite(positional, flags) {
     process.exit(1);
   }
   console.log(`✓ Created site '${res.data.$id}' (${res.data.name}) in project '${projectId}'`);
+
+  const endpoint = cfg.endpoint || DEFAULT_ENDPOINT;
+  const host = new URL(endpoint).host;
+  const defaultDomain = flags.domain || `${projectId}.${host}`;
+  const domainRes = await apiRequest(
+    endpoint,
+    '/proxy/rules/site',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ domain: defaultDomain, siteId: res.data.$id }),
+    },
+    cfg.cookie,
+    projectId
+  ).catch(() => null);
+  if (domainRes?.ok) {
+    console.log(`✓ Attached default domain 'https://${defaultDomain}'`);
+  }
 }
 
 async function cmdInit(positional, flags) {
@@ -458,11 +476,14 @@ async function deployHosting(endpoint, cfg, proj, flags) {
     proj.projectId
   ).catch(() => null);
   const rules = rulesRes?.ok ? rulesRes.data?.rules || [] : [];
-  const previewRule = rules.find((r) => r.deploymentId === dep.$id && r.trigger === 'deployment')
+  const defaultDomain = `${proj.projectId}.${new URL(endpoint).host}`;
+  const primaryRule = rules.find((r) => r.domain === defaultDomain)
+    || rules.find((r) => r.trigger === 'manual' && r.domain)
+    || rules.find((r) => r.deploymentId === dep.$id && r.trigger === 'deployment')
     || rules.find((r) => r.deploymentId === dep.$id)
     || rules[0];
-  const customDomains = rules.filter((r) => r.domain && r.domain !== previewRule?.domain && r.trigger === 'manual').map((r) => r.domain);
-  return { depId: dep.$id, status: depStatus, hostingUrl: previewRule?.domain ? `https://${previewRule.domain}` : null, customDomains };
+  const customDomains = rules.filter((r) => r.domain && r.domain !== primaryRule?.domain && r.trigger === 'manual').map((r) => r.domain);
+  return { depId: dep.$id, status: depStatus, hostingUrl: primaryRule?.domain ? `https://${primaryRule.domain}` : null, customDomains };
 }
 
 async function deployDatabases(endpoint, cfg, proj) {
